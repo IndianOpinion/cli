@@ -28,7 +28,8 @@ mkdir -p ~/bin && curl -fsSL https://indianopinion.org/agents/cli/io.sh -o ~/bin
 ~/bin/io briefs --q monsoon --limit 3      # or add ~/bin to PATH and run io
 ```
 
-With jq installed, `io.sh` prints the same JSON as the CLI; without jq it prints the API's JSON
+With jq installed, `io.sh` prints the same JSON as the CLI, errors from the API included
+(`{"ok":false,"error":...,"message":...,"status":...}` on stderr); without jq it prints the API's JSON
 unchanged, and the few flags that need reshaping (`digest --limit`, `breaking recent --limit` or
 `--would-send`, `brief --include`) say they need jq. A flag a command does not take is a usage error
 (exit 2) in both.
