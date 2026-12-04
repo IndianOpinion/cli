@@ -68,6 +68,10 @@ Every command rejects a flag or extra word it does not take (exit 2), `--since` 
 ISO 8601 (exit 6), and `brief --include` takes only `brief`, `analysis`, `coverage` and `sources`
 (exit 6).
 
+`brief` without `--include` prints the REST payload as it is, where the per-outlet framing is the
+`stances` array (`outlet`, `stance`, `note`). With `--include`, only the named parts are kept, and
+`coverage` comes back as `coverage`: `[{outlet, framing, note}]`, the same as the MCP `get_brief` tool.
+
 Output is JSON when stdout is not a terminal, or with `--json`; text on a terminal or with `--text`.
 Errors go to stderr (a JSON object in JSON mode).
 

@@ -264,7 +264,7 @@ case "$cmd" in
     if [ -n "$inc" ]; then
       OUT=$(printf '%s' "$OUT" | jq -c --arg inc "$inc" '($inc | split(",")) as $i | if ($i | index("analysis")) then . else del(.analysis) end
         | if ($i | index("brief")) then . else del(.brief) end | if ($i | index("sources")) then . else del(.sources) end
-        | if ($i | index("coverage")) then . else del(.stances) end')
+        | if ($i | index("coverage")) then .coverage = [(.stances // [])[] | {outlet, framing: .stance, note: (.note // null)}] else . end | del(.stances)')
     fi
     emit "$OUT" ;;
   topics)
