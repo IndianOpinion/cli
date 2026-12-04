@@ -4,6 +4,12 @@ All notable changes to the `indianopinion` npm package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `briefs --category` with a category that matches nothing no longer looks like a quiet day: when the category is not among those of the newest 100 briefs, the empty answer carries a `warning` and `categories_seen`, in the CLI and in `io.sh` with jq. The exit code stays 0, because the API keeps no list of categories to check against. README and SKILL.md say how `--category` matches and how to list the categories in use (#30).
+
 ## [0.2.2] - 2026-10-22
 
 ### Fixed
