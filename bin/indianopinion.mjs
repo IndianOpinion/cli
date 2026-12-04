@@ -471,8 +471,9 @@ async function cmdLogin(sub, flags) {
 
 async function cmdTopics(sub, pos, flags) {
   if (!sub || sub === 'list') {
+    const limit = limitOf(flags); // before the request: a usage error sends nothing (#28)
     const r = await api(flags, 'GET', '/agent/topics', { auth: true });
-    return { ...r, suggested: (r.suggested || []).slice(0, limitOf(flags)) };
+    return { ...r, suggested: (r.suggested || []).slice(0, limit) };
   }
   if (sub === 'follow') {
     const body = { tier: flags.tier || 'daily' };
@@ -524,10 +525,11 @@ async function cmdBreaking(sub, pos, flags) {
   }
   if (sub === 'recent') {
     if (flags.days !== undefined && !/^[1-7]$/.test(String(flags.days))) throw new CliError(EXIT.validation, 'invalid_field', '--days must be 1 to 7.', { field: 'days' });
+    const limit = limitOf(flags, LIST_MAX);
     const r = await api(flags, 'GET', '/agent/breaking/recent', { auth: true, query: { days: flags.days || 7, cursor: flags.cursor } });
     let ev = r.events || [];
     if (flags['would-send']) ev = ev.filter((e) => e.would_send);
-    return { ...r, events: ev.slice(0, limitOf(flags, LIST_MAX)) };
+    return { ...r, events: ev.slice(0, limit) };
   }
   if (sub === 'show') {
     if (!/^\d+$/.test(pos[0] || '')) throw usage('breaking show <event_id>');
@@ -739,8 +741,9 @@ export async function main(argv) {
       case 'digest': {
         const date = flags.date || (sub && /^\d{4}-\d{2}-\d{2}$/.test(sub) ? sub : null);
         if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw usage('--date is YYYY-MM-DD.');
+        const limit = flags.limit !== undefined ? limitOf(flags) : null; // before the request (#28)
         data = await api(flags, 'GET', date ? `/agent/digest/${date}` : '/agent/digest/latest', { auth: true });
-        if (flags.limit !== undefined) data.stories = (data.stories || []).slice(0, limitOf(flags));
+        if (limit !== null) data.stories = (data.stories || []).slice(0, limit);
         break;
       }
       case 'briefs': data = await cmdBriefs(flags); break;
