@@ -4,6 +4,12 @@ All notable changes to the `indianopinion` npm package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `io.sh` with jq prints an error from the API in the CLI's shape, `{"ok":false,"error":...,"message":...,"status":...}` plus `field`, `allowed`, `attempts_left`, `suggestion`, `options`, `scope` and `retry_after` when the API sends them, instead of the API's own body (WordPress's `{code, message, data}`). A body that is not JSON gives `http_<status>`, as in the CLI. Without jq the body is still passed through unchanged (#29).
+
 ## [0.2.2] - 2026-10-22
 
 ### Fixed
