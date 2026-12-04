@@ -10,6 +10,7 @@ Indian Opinion publishes short briefs on Indian news, each synthesised from seve
 ## Commands (JSON on stdout when not a terminal)
 
 - `indianopinion briefs --q "bengaluru metro" --limit 10`: search published briefs (no account needed)
+- `indianopinion briefs --category Politics`: `--category` matches a brief's category exactly, ignoring case; an empty answer for a category not seen among the newest briefs carries `warning` and `categories_seen`
 - `indianopinion brief <url-or-id>`: one brief with coverage and sources (no account needed)
 - `indianopinion login start --email <address>`, then `indianopinion login verify --email <address> --code <6 digits>`: sign up; the token is stored at ~/.config/indianopinion/token. Verifying a new address switches on the daily digest and Breaking News (up to 5 a day).
 - `indianopinion digest`: today's digest; `--date YYYY-MM-DD` for another day
