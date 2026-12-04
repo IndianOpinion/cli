@@ -4,6 +4,12 @@ All notable changes to the `indianopinion` npm package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- README: `npm i -g github:IndianOpinion/cli` installs the `main` branch, not "the newest release" as the comment said; a `#v0.2.2` line installs the tagged release. The registry package is still unpublished (#1).
+
 ## [0.2.2] - 2026-10-22
 
 ### Fixed
