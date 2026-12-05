@@ -1,0 +1,97 @@
+name: publish
+
+# Publishes to npm when a GitHub release is published, through npm Trusted
+# Publishing (GitHub Actions OIDC). There is no npm token in this repository:
+# npm trusts this workflow by its file name, so keep it named publish.yml, and
+# keep the environment name in step with the trusted publisher settings on
+# npmjs.com.
+#
+# Before anything is published the job checks that:
+# - the `npm` environment exists with a required reviewer and a deployment
+#   rule (GitHub creates a missing environment unprotected on first use, so
+#   the job refuses to run without one);
+# - the tagged commit is on `main` (a release can be cut on a tag that points
+#   at any commit);
+# - the tag matches the version in package.json, the CLI and io.sh;
+# - a GitHub prerelease carries a prerelease version (and the reverse); a
+#   prerelease goes out under the `next` dist-tag, never `latest`.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      # Exact npm version: 11.5.1 or newer is needed for Trusted Publishing.
+      # Change it on purpose, in a reviewed pull request.
+      NPM_VERSION: 11.6.2
+    steps:
+      - name: The npm environment is protected
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          env_json=$(gh api "repos/$GITHUB_REPOSITORY/environments/npm")
+          echo "$env_json" | jq -e '[.protection_rules[]? | select(.type == "required_reviewers")] | length > 0' >/dev/null \
+            || { echo "::error::the npm environment has no required reviewer; see README, Releasing"; exit 1; }
+          echo "$env_json" | jq -e '.deployment_branch_policy.custom_branch_policies == true' >/dev/null \
+            || { echo "::error::the npm environment has no tag rule; see README, Releasing"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/environments/npm/deployment-branch-policies" \
+            | jq -e '[.branch_policies[]? | select(.type == "tag" and .name == "v*")] | length > 0' >/dev/null \
+            || { echo "::error::the npm environment does not limit deployments to tags v*; see README, Releasing"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tagged commit is on main
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::tag $GITHUB_REF_NAME ($GITHUB_SHA) is not on main"; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: npm ${{ env.NPM_VERSION }} (Trusted Publishing)
+        run: |
+          npm install -g "npm@$NPM_VERSION"
+          test "$(npm --version)" = "$NPM_VERSION"
+      - name: Release tag matches the package version
+        run: |
+          set -euo pipefail
+          v=$(node -p "require('./package.json').version")
+          test "${GITHUB_REF_NAME#v}" = "$v" || { echo "::error::tag $GITHUB_REF_NAME does not match version $v"; exit 1; }
+          grep -q "const VERSION = '$v'" bin/indianopinion.mjs
+          grep -q "IO_SH_VERSION=$v" io.sh
+      - name: Dist-tag (a prerelease never goes out as latest)
+        id: disttag
+        env:
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          set -euo pipefail
+          v=$(node -p "require('./package.json').version")
+          case "$v" in *-*) pre_version=true ;; *) pre_version=false ;; esac
+          if [ "$PRERELEASE" != "$pre_version" ]; then
+            echo "::error::GitHub prerelease is $PRERELEASE but version $v is $( [ "$pre_version" = true ] && echo a prerelease || echo a full release ) version"
+            exit 1
+          fi
+          if [ "$pre_version" = true ]; then echo "tag=next" >> "$GITHUB_OUTPUT"; else echo "tag=latest" >> "$GITHUB_OUTPUT"; fi
+      # The bats suite and the MCP bridge test run in test.yml on every push
+      # to main, so the tagged commit has already passed them; nothing extra
+      # is installed in the job that can publish.
+      - run: node --test test/*.test.mjs
+      - run: npm publish --access public --tag "${{ steps.disttag.outputs.tag }}"
