@@ -4,6 +4,12 @@ All notable changes to the `indianopinion` npm package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `io.sh`: an invalid `--limit` (on `briefs`, `digest`, `topics list` and `breaking recent`) or a bad `prefs set --digest`/`--nudges` value now stops with exit 2 before any request. The validators ran inside a command substitution, so the usage error was printed and the command carried on and exited 0; `prefs set --digest maybe` even sent a malformed body. The CLI also checks `--limit` before the request on `digest`, `topics list` and `breaking recent` (#28).
+
 ## [0.2.2] - 2026-10-22
 
 ### Fixed
