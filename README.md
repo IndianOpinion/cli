@@ -72,7 +72,8 @@ retention terms of https://indianopinion.org/privacy-policy/. To ask for erasure
 reopening, write to hello@indianopinion.org.
 
 Every command rejects a flag or extra word it does not take (exit 2), `--since` and `--until` must be
-ISO 8601 (exit 6), and `brief --include` takes only `brief`, `analysis`, `coverage` and `sources`
+ISO 8601 (exit 6), `--until` must be later than `--since` when both are given (exit 6, rather than an
+empty answer that reads like "no news"), and `brief --include` takes only `brief`, `analysis`, `coverage` and `sources`
 (exit 6).
 
 `brief` without `--include` prints the REST payload as it is, where the per-outlet framing is the
