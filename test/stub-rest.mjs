@@ -131,6 +131,8 @@ export async function startStub({ agentLive = true, briefsNative = false, briefs
       if (briefsNative) {
         const q = (u.searchParams.get('q') || '').toLowerCase();
         if (q) items = items.filter((b) => b.title.toLowerCase().includes(q));
+        const cat = (u.searchParams.get('category') || '').toLowerCase();
+        if (cat) items = items.filter((b) => b.section.toLowerCase() === cat);
         const c = u.searchParams.get('cursor');
         let start = 0;
         if (c) {

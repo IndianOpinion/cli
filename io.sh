@@ -7,7 +7,8 @@
 #   ~/bin/io login verify --email you@yourdomain.example --code 123456
 #   ~/bin/io digest | jq '.stories[] | {title, url}'
 # Output: with jq installed, the same JSON as the indianopinion CLI (briefs as
-# {ok, count, items, next_cursor} with post_id, summary and so on); without jq,
+# {ok, count, items, next_cursor} with post_id, summary and so on, and API errors as
+# {ok: false, error, message, status} on stderr); without jq,
 # the API's JSON unchanged. Flags that need reshaping (digest --limit, breaking
 # recent --limit or --would-send, brief --include) need jq and say so.
 # A flag a command does not take is a usage error (exit 2), never ignored.
@@ -79,9 +80,24 @@ call() {
   out=$(curl "${args[@]}" "$API$path" 2>/dev/null) || die 7 network "could not reach $API"
   status=${out##*$'\n'}; out=${out%$'\n'*}
   code=$(exit_for "$status" "$out")
-  if [ "$code" != 0 ]; then printf '%s\n' "$out" >&2; exit "$code"; fi
+  if [ "$code" != 0 ]; then
+    # With jq, an error from the API gets the CLI's shape (#29); without jq it stays as sent.
+    if [ "$HAVE_JQ" = 1 ]; then printf '%s' "$out" | jq -cRs --arg s "$status" "$JQ_APIERR" >&2 || printf '%s\n' "$out" >&2
+    else printf '%s\n' "$out" >&2; fi
+    exit "$code"
+  fi
   OUT=$out
 }
+# The CLI's error object for an API error body (WordPress {code, message, data} or the agent API's
+# {ok: false, error, message, ...}), as bin/indianopinion.mjs api() builds it. A body that is not
+# JSON gives http_<status>. Retry-After is taken from the body only; io.sh does not read headers.
+JQ_APIERR='($s | tonumber) as $st | ((try fromjson catch null) | if type == "object" then . else {} end) as $d
+  | ($d.error // $d.code // "http_\($st)") as $c
+  | {ok: false, error: $c,
+     message: (if $c == "rest_no_route" then "The Indian Opinion agent API is not answering yet (rest_no_route); try again later." else ($d.message // "HTTP \($st)") end),
+     status: $st}
+  + ($d | with_entries(select(.key | IN("field", "allowed", "attempts_left", "suggestion", "options", "scope"))))
+  + (if $d.retry_after != null then {retry_after: ($d.retry_after | tonumber? // $d.retry_after)} else {} end)'
 
 emit() { # print JSON (pretty on a terminal when jq is there)
   if [ -t 1 ] && [ "$HAVE_JQ" = 1 ]; then printf '%s\n' "$1" | jq .; else printf '%s\n' "$1"; fi
@@ -127,12 +143,17 @@ allow() {
   done
   [ "$maxpos" = any ] || [ ${#POS[@]} -le "$maxpos" ] || usage "\"$cmdname\" does not take \"${POS[*]:$maxpos}\""
 }
-limit_of() { # --limit N, 1 to 100, default $1
+# Validators that can fail set a variable instead of printing their result. Call them directly,
+# never inside $(...): exit in a command substitution ends only that subshell, and this script
+# has no set -e, so the usage error would be printed and the command would carry on (#28).
+LIMIT=''
+limit_of() { # --limit N, 1 to 100, default $1; sets LIMIT
   local l; l=$(f limit); l=${l:-$1}
   [[ $l =~ ^[0-9]+$ ]] && [ "$l" -ge 1 ] && [ "$l" -le 100 ] || usage '--limit must be a whole number from 1 to 100.'
-  printf '%s' "$l"
+  LIMIT=$l
 }
-onoff() { case "$2" in on|true) echo true ;; off|false) echo false ;; *) usage "--$1 takes on or off" ;; esac; }
+ONOFF=''
+onoff() { case "$2" in on|true) ONOFF=true ;; off|false) ONOFF=false ;; *) usage "--$1 takes on or off" ;; esac; }
 
 help() {
   cat <<EOF
@@ -209,14 +230,15 @@ case "$cmd" in
   digest)
     allow digest 0 date limit
     d=$(f date); [ -z "$d" ] && [ -n "$sub" ] && d=$sub
+    if [ -n "$(f limit)" ]; then needjq 'digest --limit'; limit_of 10; fi
     if [ -n "$d" ]; then [[ $d =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || usage '--date is YYYY-MM-DD.'; call GET "/agent/digest/$d" '' auth
     else call GET /agent/digest/latest '' auth; fi
-    if [ -n "$(f limit)" ]; then needjq 'digest --limit'; l=$(limit_of 10); OUT=$(printf '%s' "$OUT" | jq -c --argjson n "$l" '.stories = ((.stories // [])[0:$n])'); fi
+    if [ -n "$(f limit)" ]; then OUT=$(printf '%s' "$OUT" | jq -c --argjson n "$LIMIT" '.stories = ((.stories // [])[0:$n])'); fi
     emit "$OUT" ;;
   briefs)
     allow briefs 0 q category since until limit cursor
     [ -z "$sub" ] || usage "\"briefs\" does not take \"$sub\""
-    l=$(limit_of 10)
+    limit_of 10; l=$LIMIT
     q=$(f q); c=$(f category); s=$(f since); u=$(f until); cur=$(f cursor); n=''
     [ -n "$s" ] && isotime since "$s"
     [ -n "$u" ] && isotime until "$u"
@@ -236,6 +258,19 @@ case "$cmd" in
         {ok: true, count: ((.items // []) | length), items: [(.items // [])[] | compact($api)],
          next_cursor: (if .next_cursor then ({n: .next_cursor} + (if $q != "" then {q: $q} else {} end) + (if $c != "" then {c: $c} else {} end)
            + (if $s != "" then {s: $s} else {} end) + (if $u != "" then {u: $u} else {} end) | tojson | @base64 | gsub("="; "") | gsub("\\+"; "-") | gsub("/"; "_")) else null end)}')
+      # An unknown --category is an empty page, exit 0: say so, as the CLI does (#30). The sample
+      # request runs in a subshell on purpose, so that if it fails the answer is kept without a hint.
+      if [ -n "$c" ] && [ -z "$cur" ] && [ "$(printf '%s' "$OUT" | jq '.count')" = 0 ]; then
+        page=$OUT
+        sample=$(call GET /briefs '' '' 'limit=100' 2>/dev/null && printf '%s' "$OUT") || sample=''
+        OUT=$page
+        if [ -n "$sample" ]; then
+          OUT=$(printf '%s' "$sample" | jq -c --argjson page "$page" --arg c "$c" '(.items // []) as $it
+            | ([$it[] | .section | select(. != null and . != "")] | unique | sort_by(ascii_downcase)) as $seen
+            | if any($seen[]; ascii_downcase == ($c | ascii_downcase)) then $page
+              else $page + {warning: "No brief among the newest \($it | length) has the category \"\($c)\"; check the spelling. --category matches a brief'"'"'s category exactly, ignoring case. Categories seen there: \(if ($seen | length) > 0 then ($seen | join(", ")) else "none" end).", categories_seen: $seen} end')
+        fi
+      fi
     fi
     emit "$OUT" ;;
   brief)
@@ -264,13 +299,13 @@ case "$cmd" in
     if [ -n "$inc" ]; then
       OUT=$(printf '%s' "$OUT" | jq -c --arg inc "$inc" '($inc | split(",")) as $i | if ($i | index("analysis")) then . else del(.analysis) end
         | if ($i | index("brief")) then . else del(.brief) end | if ($i | index("sources")) then . else del(.sources) end
-        | if ($i | index("coverage")) then . else del(.stances) end')
+        | if ($i | index("coverage")) then .coverage = [(.stances // [])[] | {outlet, framing: .stance, note: (.note // null)}] else . end | del(.stances)')
     fi
     emit "$OUT" ;;
   topics)
     case "$sub" in
-      ''|list) allow 'topics list' 0 limit; call GET /agent/topics '' auth
-        if [ "$HAVE_JQ" = 1 ]; then l=$(limit_of 10); OUT=$(printf '%s' "$OUT" | jq -c --argjson n "$l" '.suggested = ((.suggested // [])[0:$n])'); fi
+      ''|list) allow 'topics list' 0 limit; limit_of 10; call GET /agent/topics '' auth
+        if [ "$HAVE_JQ" = 1 ]; then OUT=$(printf '%s' "$OUT" | jq -c --argjson n "$LIMIT" '.suggested = ((.suggested // [])[0:$n])'); fi
         emit "$OUT" ;;
       follow)
         allow 'topics follow' any key id tier
@@ -317,12 +352,12 @@ case "$cmd" in
       recent)
         allow 'breaking recent' 0 days limit would-send cursor
         days=$(f days); days=${days:-7}; [[ $days =~ ^[1-7]$ ]] || die 6 invalid_field '--days must be 1 to 7.'
+        if [ -n "$(f limit)$(f would_send)" ]; then needjq 'breaking recent --limit/--would-send'; fi
+        limit_of 25
         args=("days=$days"); [ -n "$(f cursor)" ] && args+=("cursor=$(f cursor)")
         call GET /agent/breaking/recent '' auth "${args[@]}"
-        if [ -n "$(f limit)$(f would_send)" ]; then needjq 'breaking recent --limit/--would-send'; fi
         if [ "$HAVE_JQ" = 1 ]; then
-          l=$(limit_of 25)
-          OUT=$(printf '%s' "$OUT" | jq -c --argjson n "$l" --arg w "$(f would_send)" '.events = ([(.events // [])[] | select($w == "" or .would_send)][0:$n])')
+          OUT=$(printf '%s' "$OUT" | jq -c --argjson n "$LIMIT" --arg w "$(f would_send)" '.events = ([(.events // [])[] | select($w == "" or .would_send)][0:$n])')
         fi
         emit "$OUT" ;;
       show) allow 'breaking show' 1; [[ ${POS[0]:-} =~ ^[0-9]+$ ]] || usage 'breaking show <event_id>'; call GET "/agent/breaking/${POS[0]}" '' auth; emit "$OUT" ;;
@@ -337,9 +372,9 @@ case "$cmd" in
         if [ -n "$(f format)" ]; then [[ $(f format) =~ ^(text|json|html)$ ]] || usage '--format is text, json or html.'; d+=",\"format\":\"$(f format)\""; fi
         if [ -n "$(f hour)" ]; then [[ $(f hour) =~ ^(7|12|18|21)$ ]] || die 6 invalid_preference '--hour must be 7, 12, 18 or 21.'; d+=",\"hour_local\":$(f hour)"; fi
         [ -n "$(f tz)" ] && d+=",\"tz\":$(jstr "$(f tz)")"
-        [ -n "$(f digest)" ] && d+=",\"on\":$(onoff digest "$(f digest)")"
+        if [ -n "$(f digest)" ]; then onoff digest "$(f digest)"; d+=",\"on\":$ONOFF"; fi
         [ -n "$d" ] && body+=",\"digest\":{${d#,}}"
-        [ -n "$(f nudges)" ] && body+=",\"nudges\":$(onoff nudges "$(f nudges)")"
+        if [ -n "$(f nudges)" ]; then onoff nudges "$(f nudges)"; body+=",\"nudges\":$ONOFF"; fi
         [ -n "$body" ] || usage 'prefs set [--format text|json|html] [--hour 7|12|18|21] [--tz Zone] [--digest on|off] [--nudges on|off]'
         call PATCH /agent/preferences "{${body#,}}" auth; emit "$OUT" ;;
       *) usage 'prefs get | set' ;;

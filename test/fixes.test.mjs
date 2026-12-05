@@ -133,7 +133,7 @@ test('#7: brief --include rejects unknown fields (exit 6)', async () => {
   assert.equal(r.code, 6);
   r = await run(['brief', '99812', '--include', 'brief,coverage']);
   assert.equal(r.code, 0, r.err);
-  assert.ok(r.json.brief && r.json.stances && !r.json.sources);
+  assert.ok(r.json.brief && r.json.coverage && !r.json.stances && !r.json.sources); // coverage by its name (#27)
 });
 
 test('following --cursor never skips a brief, even when the API overfills a page', async () => {
