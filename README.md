@@ -28,7 +28,8 @@ mkdir -p ~/bin && curl -fsSL https://indianopinion.org/agents/cli/io.sh -o ~/bin
 ~/bin/io briefs --q monsoon --limit 3      # or add ~/bin to PATH and run io
 ```
 
-With jq installed, `io.sh` prints the same JSON as the CLI; without jq it prints the API's JSON
+With jq installed, `io.sh` prints the same JSON as the CLI, errors from the API included
+(`{"ok":false,"error":...,"message":...,"status":...}` on stderr); without jq it prints the API's JSON
 unchanged, and the few flags that need reshaping (`digest --limit`, `breaking recent --limit` or
 `--would-send`, `brief --include`) say they need jq. A flag a command does not take is a usage error
 (exit 2) in both.
@@ -117,15 +118,18 @@ The MCP bridge test also runs the io-mcp Worker when its source is found: set `I
 https://github.com/IndianOpinion/mcp next to this checkout as `../mcp` and run `npm ci` there.
 Without the source, or without its `node_modules`, that one test is skipped with a hint.
 
+The `io.sh` bats tests, when present in `test/`, run with `bats test/`.
+
+The `test` workflow runs all of these on Node 20, 22 and 24 for every pull request and every push to
+`main`. A separate `mcp-bridge` job checks out IndianOpinion/mcp and fails if the bridge test is skipped.
+
 ## Releasing
 
 Releases go to npm from GitHub Actions through npm Trusted Publishing (OIDC). No npm token exists in
 this repository or its secrets.
 
-One-time setup (an npm owner of the package, on npmjs.com):
-
-0. If `ci/workflows/` still exists, activate the workflows first as `ci/README.md` describes, so that
-   `.github/workflows/publish.yml` is on `main`.
+One-time setup. Do these in this order: the GitHub environment must be protected before npm is told
+to trust the workflow, because GitHub creates a missing environment on first use with no protection.
 
 1. Publish the first version by hand, because npm attaches trusted publisher settings to an existing
    package. From a clean checkout of the newest release tag (`v0.2.2`), on your own machine with 2FA on:
@@ -133,21 +137,28 @@ One-time setup (an npm owner of the package, on npmjs.com):
    `README.md`, `LICENSE`, `CHANGELOG.md`, `package.json`), then `npm publish --access public`.
    `publishConfig.provenance` only applies in CI; a local publish ignores it with a warning, or pass
    `--provenance=false`.
-2. On https://www.npmjs.com/package/indianopinion/access, under Trusted Publisher, choose GitHub
-   Actions and enter: Organization or user `IndianOpinion`, Repository `cli`, Workflow filename
-   `publish.yml`, Environment name `npm`. Save.
-3. On the same page, set Publishing access to "Require two-factor authentication and disallow
+2. Required: on GitHub, Settings, Environments, create the environment `npm` with
+   - at least one required reviewer (turn on "Prevent self-review" if more than one maintainer can
+     approve), so every publish waits for a second person, and
+   - Deployment branches and tags: "Selected branches and tags", with one tag rule `v*` and no branch
+     rule, so only a release tag can reach the environment.
+   The `publish` workflow checks this and refuses to publish while the environment has no required
+   reviewer or no `v*` tag rule.
+3. Only after step 2: on https://www.npmjs.com/package/indianopinion/access, under Trusted Publisher,
+   choose GitHub Actions and enter: Organization or user `IndianOpinion`, Repository `cli`, Workflow
+   filename `publish.yml`, Environment name `npm`. Save.
+4. On the same page, set Publishing access to "Require two-factor authentication and disallow
    tokens", so only the trusted workflow (and a human with 2FA) can publish.
-4. On GitHub, Settings, Environments, create the environment `npm`; optionally add required reviewers
-   so each publish waits for an approval.
 
 Each release after that:
 
 1. Bump `version` in `package.json`, `VERSION` in `bin/indianopinion.mjs` and `IO_SH_VERSION` in
    `io.sh` (the test workflow fails if they differ), and add a `CHANGELOG.md` entry.
-2. Merge to `main`, then create a GitHub release with the tag `v<version>`.
-3. The `publish` workflow checks that the tag matches the version, runs the tests and publishes with
-   provenance.
+2. Merge to `main`, then create a GitHub release with the tag `v<version>` on that `main` commit.
+3. A reviewer of the `npm` environment approves the run. The `publish` workflow then checks that the
+   tagged commit is on `main`, that the tag matches the version, and that a GitHub prerelease carries a
+   prerelease version (such as `0.3.0-rc.1`) and a full release does not; it runs the tests and
+   publishes with provenance, under the `next` dist-tag for a prerelease and `latest` otherwise.
 
 The copy served at `https://indianopinion.org/agents/cli/` is rebuilt from a release by the
 maintainers when the MCP Worker is deployed.
