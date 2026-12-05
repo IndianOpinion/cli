@@ -7,7 +7,8 @@
 #   ~/bin/io login verify --email you@yourdomain.example --code 123456
 #   ~/bin/io digest | jq '.stories[] | {title, url}'
 # Output: with jq installed, the same JSON as the indianopinion CLI (briefs as
-# {ok, count, items, next_cursor} with post_id, summary and so on); without jq,
+# {ok, count, items, next_cursor} with post_id, summary and so on, and API errors as
+# {ok: false, error, message, status} on stderr); without jq,
 # the API's JSON unchanged. Flags that need reshaping (digest --limit, breaking
 # recent --limit or --would-send, brief --include) need jq and say so.
 # A flag a command does not take is a usage error (exit 2), never ignored.
@@ -79,9 +80,24 @@ call() {
   out=$(curl "${args[@]}" "$API$path" 2>/dev/null) || die 7 network "could not reach $API"
   status=${out##*$'\n'}; out=${out%$'\n'*}
   code=$(exit_for "$status" "$out")
-  if [ "$code" != 0 ]; then printf '%s\n' "$out" >&2; exit "$code"; fi
+  if [ "$code" != 0 ]; then
+    # With jq, an error from the API gets the CLI's shape (#29); without jq it stays as sent.
+    if [ "$HAVE_JQ" = 1 ]; then printf '%s' "$out" | jq -cRs --arg s "$status" "$JQ_APIERR" >&2 || printf '%s\n' "$out" >&2
+    else printf '%s\n' "$out" >&2; fi
+    exit "$code"
+  fi
   OUT=$out
 }
+# The CLI's error object for an API error body (WordPress {code, message, data} or the agent API's
+# {ok: false, error, message, ...}), as bin/indianopinion.mjs api() builds it. A body that is not
+# JSON gives http_<status>. Retry-After is taken from the body only; io.sh does not read headers.
+JQ_APIERR='($s | tonumber) as $st | ((try fromjson catch null) | if type == "object" then . else {} end) as $d
+  | ($d.error // $d.code // "http_\($st)") as $c
+  | {ok: false, error: $c,
+     message: (if $c == "rest_no_route" then "The Indian Opinion agent API is not answering yet (rest_no_route); try again later." else ($d.message // "HTTP \($st)") end),
+     status: $st}
+  + ($d | with_entries(select(.key | IN("field", "allowed", "attempts_left", "suggestion", "options", "scope"))))
+  + (if $d.retry_after != null then {retry_after: ($d.retry_after | tonumber? // $d.retry_after)} else {} end)'
 
 emit() { # print JSON (pretty on a terminal when jq is there)
   if [ -t 1 ] && [ "$HAVE_JQ" = 1 ]; then printf '%s\n' "$1" | jq .; else printf '%s\n' "$1"; fi
