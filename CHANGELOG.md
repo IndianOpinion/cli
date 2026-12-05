@@ -4,6 +4,12 @@ All notable changes to the `indianopinion` npm package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `io.sh topics list --limit N` without jq is a usage error (exit 2) that says the flag needs jq, before any request, as `digest --limit` already is. It used to print every suggestion and exit 0, so the limit was silently ignored.
+
 ## [0.2.2] - 2026-10-22
 
 ### Fixed
