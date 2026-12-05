@@ -100,6 +100,36 @@ ISO_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,9})?)
 isotime() { # validate --since/--until (exit 6, like the CLI)
   [[ $2 =~ $ISO_RE ]] || die 6 invalid_field "--$1 must be an ISO 8601 time such as 2026-10-02T00:00:00Z, or a date such as 2026-10-02; got \"$2\""
 }
+# isoinstant TIME: for a time isotime accepts, set INSTANT (seconds since 1970, UTC) and
+# INSTANT_FRAC (nine fraction digits); return 1 for anything else. Plain bash arithmetic, so it
+# gives the same answer with GNU and BSD date(1), which it does not call.
+INSTANT=''; INSTANT_FRAC=''
+isoinstant() {
+  [[ $1 =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})(T([0-9]{2}):([0-9]{2})(:([0-9]{2})(\.([0-9]{1,9}))?)?)?([Zz]|([+-])([0-9]{2}):?([0-9]{2}))?$ ]] || return 1
+  local y=$((10#${BASH_REMATCH[1]})) m=$((10#${BASH_REMATCH[2]})) d=$((10#${BASH_REMATCH[3]}))
+  local hh=$((10#${BASH_REMATCH[5]:-0})) mm=$((10#${BASH_REMATCH[6]:-0})) ss=$((10#${BASH_REMATCH[8]:-0}))
+  local frac=${BASH_REMATCH[10]:-} off=0 yoe doy doe
+  if [ -n "${BASH_REMATCH[12]}" ]; then
+    off=$(( (10#${BASH_REMATCH[13]} * 60 + 10#${BASH_REMATCH[14]}) * 60 ))
+    [ "${BASH_REMATCH[12]}" = - ] && off=$(( -off ))
+  fi
+  # Days since 1970-01-01 in the proleptic Gregorian calendar (years 0001 to 9999 here).
+  [ "$m" -le 2 ] && y=$(( y - 1 ))
+  yoe=$(( y % 400 )); doy=$(( (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1 ))
+  doe=$(( yoe * 365 + yoe / 4 - yoe / 100 + doy ))
+  INSTANT=$(( ((y / 400) * 146097 + doe - 719468) * 86400 + hh * 3600 + mm * 60 + ss - off ))
+  frac="${frac}000000000"; INSTANT_FRAC=${frac:0:9}
+}
+# window SINCE UNTIL: an empty or inverted window can match nothing, so say so (exit 6, as the CLI
+# and the MCP server do) instead of answering "no briefs".
+window() {
+  [ -n "$1" ] && [ -n "$2" ] || return 0
+  isoinstant "$1" || return 0; local s=$INSTANT sf=$INSTANT_FRAC
+  isoinstant "$2" || return 0
+  if [ "$INSTANT" -lt "$s" ] || { [ "$INSTANT" -eq "$s" ] && ! [[ $INSTANT_FRAC > $sf ]]; }; then
+    die 6 invalid_field "--until must be later than --since; you sent --since \"$1\" and --until \"$2\". Swap them or widen the window."
+  fi
+}
 
 # Parse --flag value pairs into F_<name> (dashes become underscores); SEEN lists the flags given.
 POS=(); SEEN=()
@@ -229,6 +259,7 @@ case "$cmd" in
         s=$(printf '%s' "$j" | jq -r '.s // empty'); u=$(printf '%s' "$j" | jq -r '.u // empty')
       else n=$cur; fi
     fi
+    window "$s" "$u"
     args=("limit=$l"); [ -n "$q" ] && args+=("q=$q"); [ -n "$c" ] && args+=("category=$c"); [ -n "$s" ] && args+=("since=$s"); [ -n "$u" ] && args+=("until=$u"); [ -n "$n" ] && args+=("cursor=$n")
     call GET /briefs '' '' "${args[@]}"
     if [ "$HAVE_JQ" = 1 ]; then

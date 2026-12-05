@@ -4,6 +4,12 @@ All notable changes to the `indianopinion` npm package. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `briefs` refuses a window whose `--until` is not later than `--since` (exit 6, `invalid_field`, a message that names both values) before any request, in the CLI and in `io.sh`, instead of answering an empty result that reads like "no news matched". Times are compared as instants, so offsets such as `+05:30` count. The MCP server's `search_briefs` does the same (IndianOpinion/mcp#20).
+
 ## [0.2.2] - 2026-10-22
 
 ### Fixed

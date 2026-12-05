@@ -358,6 +358,14 @@ function timeFlag(flags, name) {
   return String(flags[name]);
 }
 
+/** An empty or inverted window can match nothing: say so instead of answering "no briefs" (exit 6). */
+export function checkWindow(since, until) {
+  if (!since || !until) return;
+  const s = isoTime(since); const u = isoTime(until);
+  if (s === null || u === null || u > s) return;
+  throw new CliError(EXIT.validation, 'invalid_field', `--until must be later than --since; you sent --since "${since}" and --until "${until}". Swap them or widen the window.`, { field: 'until' });
+}
+
 async function cmdBriefs(flags) {
   const limit = limitOf(flags);
   const a = apiBase(flags);
@@ -370,6 +378,7 @@ async function cmdBriefs(flags) {
     // filters are then the flags given with it.
     st = ('d' in d && 'i' in d) ? { ...st, n: String(flags.cursor) } : d;
   }
+  checkWindow(st.s, st.u);
   const filtering = !!(st.q || st.c || st.u);
   // Since 17 October 2026 the route filters and pages itself (q, category, cursor) and
   // answers next_cursor; an origin without that support answers without it, and then the CLI
