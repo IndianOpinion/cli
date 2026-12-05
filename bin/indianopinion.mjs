@@ -120,6 +120,14 @@ export function isoTime(v) {
   return Number.isNaN(t) ? null : t;
 }
 
+/** An empty or inverted window can match nothing: say so instead of answering "no briefs" (exit 6). */
+export function checkWindow(since, until) {
+  if (!since || !until) return;
+  const s = isoTime(since); const u = isoTime(until);
+  if (s === null || u === null || u > s) return;
+  throw new CliError(EXIT.validation, 'invalid_field', `--until must be later than --since; you sent --since "${since}" and --until "${until}". Swap them or widen the window.`, { field: 'until' });
+}
+
 /** -1, 0 or 1 for two dotted versions (pre-release suffixes are ignored). */
 export function compareVersions(a, b) {
   const pa = String(a).split('-')[0].split('.').map(Number);
@@ -356,14 +364,6 @@ function timeFlag(flags, name) {
     throw new CliError(EXIT.validation, 'invalid_field', `--${name} must be an ISO 8601 time such as 2026-10-02T00:00:00Z, or a date such as 2026-10-02; got "${flags[name]}".`, { field: name });
   }
   return String(flags[name]);
-}
-
-/** An empty or inverted window can match nothing: say so instead of answering "no briefs" (exit 6). */
-export function checkWindow(since, until) {
-  if (!since || !until) return;
-  const s = isoTime(since); const u = isoTime(until);
-  if (s === null || u === null || u > s) return;
-  throw new CliError(EXIT.validation, 'invalid_field', `--until must be later than --since; you sent --since "${since}" and --until "${until}". Swap them or widen the window.`, { field: 'until' });
 }
 
 async function cmdBriefs(flags) {
