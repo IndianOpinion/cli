@@ -88,6 +88,12 @@ Errors go to stderr (a JSON object in JSON mode).
 | 7 | network or server |
 | 8 | needs a choice (an ambiguous topic; options are listed) |
 
+`briefs --category` matches a brief's `category` exactly, ignoring case. The API keeps no list of
+categories, so an unknown one is not an error: the answer is empty with exit 0. When that happens and
+the category is not among those of the newest 100 briefs, the answer carries a `warning` and
+`categories_seen` (in `io.sh`, with jq). To list the categories in use:
+`indianopinion briefs --limit 100 --json | jq -r '[.items[].category] | unique[]'`.
+
 List commands take `--limit` up to 100, the REST API's page size. The MCP tools (`indianopinion mcp`
 and the remote server) return at most 25 items per call; page on with their cursor.
 

@@ -258,6 +258,19 @@ case "$cmd" in
         {ok: true, count: ((.items // []) | length), items: [(.items // [])[] | compact($api)],
          next_cursor: (if .next_cursor then ({n: .next_cursor} + (if $q != "" then {q: $q} else {} end) + (if $c != "" then {c: $c} else {} end)
            + (if $s != "" then {s: $s} else {} end) + (if $u != "" then {u: $u} else {} end) | tojson | @base64 | gsub("="; "") | gsub("\\+"; "-") | gsub("/"; "_")) else null end)}')
+      # An unknown --category is an empty page, exit 0: say so, as the CLI does (#30). The sample
+      # request runs in a subshell on purpose, so that if it fails the answer is kept without a hint.
+      if [ -n "$c" ] && [ -z "$cur" ] && [ "$(printf '%s' "$OUT" | jq '.count')" = 0 ]; then
+        page=$OUT
+        sample=$(call GET /briefs '' '' 'limit=100' 2>/dev/null && printf '%s' "$OUT") || sample=''
+        OUT=$page
+        if [ -n "$sample" ]; then
+          OUT=$(printf '%s' "$sample" | jq -c --argjson page "$page" --arg c "$c" '(.items // []) as $it
+            | ([$it[] | .section | select(. != null and . != "")] | unique | sort_by(ascii_downcase)) as $seen
+            | if any($seen[]; ascii_downcase == ($c | ascii_downcase)) then $page
+              else $page + {warning: "No brief among the newest \($it | length) has the category \"\($c)\"; check the spelling. --category matches a brief'"'"'s category exactly, ignoring case. Categories seen there: \(if ($seen | length) > 0 then ($seen | join(", ")) else "none" end).", categories_seen: $seen} end')
+        fi
+      fi
     fi
     emit "$OUT" ;;
   brief)

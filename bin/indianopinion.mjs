@@ -264,6 +264,7 @@ Indian Opinion publishes short briefs on Indian news, each synthesised from seve
 ## Commands (JSON on stdout when not a terminal)
 
 - \`indianopinion briefs --q "bengaluru metro" --limit 10\`: search published briefs (no account needed)
+- \`indianopinion briefs --category Politics\`: \`--category\` matches a brief's category exactly, ignoring case; an empty answer for a category not seen among the newest briefs carries \`warning\` and \`categories_seen\`
 - \`indianopinion brief <url-or-id>\`: one brief with coverage and sources (no account needed)
 - \`indianopinion login start --email <address>\`, then \`indianopinion login verify --email <address> --code <6 digits>\`: sign up; the token is stored at ~/.config/indianopinion/token. Verifying a new address switches on the daily digest and Breaking News (up to 5 a day).
 - \`indianopinion digest\`: today's digest; \`--date YYYY-MM-DD\` for another day
@@ -291,6 +292,7 @@ function printText(cmd, data) {
   switch (cmd) {
     case 'briefs':
       if (!data.items.length) w('No briefs matched.');
+      if (data.warning) w(data.warning);
       data.items.forEach((b, i) => { w(`${i + 1}. ${b.title}`); w(`   ${b.category || ''} | ${b.published || ''} | ${b.outlets_count} outlets | ${framingText(b.framing)}`); w(`   ${b.url}`); if (b.summary) w(`   ${b.summary}`); });
       if (data.next_cursor) w(`\nMore: --cursor ${data.next_cursor}`);
       return;
@@ -358,6 +360,25 @@ function timeFlag(flags, name) {
   return String(flags[name]);
 }
 
+/**
+ * #30: the API keeps no list of categories, so an unknown --category is an empty page with exit 0,
+ * the same answer as a real category with nothing in it. When a category filter finds nothing,
+ * compare it with the categories of the newest briefs (`sample`, or one extra request for the
+ * newest 100) and, if it is not among them, say so in `warning` and `categories_seen`.
+ */
+async function categoryHint(flags, c, sample) {
+  let items = sample;
+  if (!items) {
+    try { items = (await api(flags, 'GET', '/briefs', { query: { limit: 100 } })).items || []; } catch { return {}; }
+  }
+  const seen = [...new Set(items.map((b) => b.section).filter(Boolean))].sort((x, y) => x.localeCompare(y));
+  if (seen.some((s) => s.toLowerCase() === String(c).toLowerCase())) return {};
+  return {
+    warning: `No brief among the newest ${items.length} has the category "${c}"; check the spelling. --category matches a brief's category exactly, ignoring case. Categories seen there: ${seen.join(', ') || 'none'}.`,
+    categories_seen: seen,
+  };
+}
+
 async function cmdBriefs(flags) {
   const limit = limitOf(flags);
   const a = apiBase(flags);
@@ -386,17 +407,20 @@ async function cmdBriefs(flags) {
       const t = Date.parse(last.published);
       if (!Number.isNaN(t)) n = Buffer.from(JSON.stringify({ d: new Date(t).toISOString().slice(0, 19).replace('T', ' '), i: Number(last.id) })).toString('base64url');
     }
-    return { ok: true, count: items.length, items: items.map((b) => compact(b, a)), next_cursor: n ? Buffer.from(JSON.stringify({ n, q: st.q, c: st.c, s: st.s, u: st.u })).toString('base64url') : null };
+    const out = { ok: true, count: items.length, items: items.map((b) => compact(b, a)), next_cursor: n ? Buffer.from(JSON.stringify({ n, q: st.q, c: st.c, s: st.s, u: st.u })).toString('base64url') : null };
+    return st.c && !items.length && !flags.cursor ? { ...out, ...(await categoryHint(flags, st.c)) } : out;
   }
   res = await api(flags, 'GET', '/briefs', { query: { limit: filtering ? 100 : Math.min(100, (st.o || 0) + limit + 1), since: st.s } });
-  let items = res.items || [];
+  const sample = res.items || [];
+  let items = sample;
   if (st.q) { const ws = st.q.toLowerCase().split(/\s+/).filter(Boolean); items = items.filter((b) => { const h = [b.title, b.brief, b.section, ...(b.keywords || [])].join(' ').toLowerCase(); return ws.every((x) => h.includes(x)); }); }
   if (st.c) items = items.filter((b) => String(b.section || '').toLowerCase() === String(st.c).toLowerCase());
   if (st.u) items = items.filter((b) => Date.parse(b.published) < isoTime(st.u));
   const o = st.o || 0;
   const page = items.slice(o, o + limit);
   const more = items.length > o + limit;
-  return { ok: true, count: page.length, items: page.map((b) => compact(b, a)), next_cursor: more ? Buffer.from(JSON.stringify({ ...st, o: o + limit })).toString('base64url') : null };
+  const out = { ok: true, count: page.length, items: page.map((b) => compact(b, a)), next_cursor: more ? Buffer.from(JSON.stringify({ ...st, o: o + limit })).toString('base64url') : null };
+  return st.c && !page.length && !flags.cursor ? { ...out, ...(await categoryHint(flags, st.c, sample)) } : out;
 }
 
 const INCLUDE_FIELDS = ['brief', 'analysis', 'coverage', 'sources'];
