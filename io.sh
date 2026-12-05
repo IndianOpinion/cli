@@ -143,12 +143,17 @@ allow() {
   done
   [ "$maxpos" = any ] || [ ${#POS[@]} -le "$maxpos" ] || usage "\"$cmdname\" does not take \"${POS[*]:$maxpos}\""
 }
-limit_of() { # --limit N, 1 to 100, default $1
+# Validators that can fail set a variable instead of printing their result. Call them directly,
+# never inside $(...): exit in a command substitution ends only that subshell, and this script
+# has no set -e, so the usage error would be printed and the command would carry on (#28).
+LIMIT=''
+limit_of() { # --limit N, 1 to 100, default $1; sets LIMIT
   local l; l=$(f limit); l=${l:-$1}
   [[ $l =~ ^[0-9]+$ ]] && [ "$l" -ge 1 ] && [ "$l" -le 100 ] || usage '--limit must be a whole number from 1 to 100.'
-  printf '%s' "$l"
+  LIMIT=$l
 }
-onoff() { case "$2" in on|true) echo true ;; off|false) echo false ;; *) usage "--$1 takes on or off" ;; esac; }
+ONOFF=''
+onoff() { case "$2" in on|true) ONOFF=true ;; off|false) ONOFF=false ;; *) usage "--$1 takes on or off" ;; esac; }
 
 help() {
   cat <<EOF
@@ -225,14 +230,15 @@ case "$cmd" in
   digest)
     allow digest 0 date limit
     d=$(f date); [ -z "$d" ] && [ -n "$sub" ] && d=$sub
+    if [ -n "$(f limit)" ]; then needjq 'digest --limit'; limit_of 10; fi
     if [ -n "$d" ]; then [[ $d =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || usage '--date is YYYY-MM-DD.'; call GET "/agent/digest/$d" '' auth
     else call GET /agent/digest/latest '' auth; fi
-    if [ -n "$(f limit)" ]; then needjq 'digest --limit'; l=$(limit_of 10); OUT=$(printf '%s' "$OUT" | jq -c --argjson n "$l" '.stories = ((.stories // [])[0:$n])'); fi
+    if [ -n "$(f limit)" ]; then OUT=$(printf '%s' "$OUT" | jq -c --argjson n "$LIMIT" '.stories = ((.stories // [])[0:$n])'); fi
     emit "$OUT" ;;
   briefs)
     allow briefs 0 q category since until limit cursor
     [ -z "$sub" ] || usage "\"briefs\" does not take \"$sub\""
-    l=$(limit_of 10)
+    limit_of 10; l=$LIMIT
     q=$(f q); c=$(f category); s=$(f since); u=$(f until); cur=$(f cursor); n=''
     [ -n "$s" ] && isotime since "$s"
     [ -n "$u" ] && isotime until "$u"
@@ -285,8 +291,8 @@ case "$cmd" in
     emit "$OUT" ;;
   topics)
     case "$sub" in
-      ''|list) allow 'topics list' 0 limit; call GET /agent/topics '' auth
-        if [ "$HAVE_JQ" = 1 ]; then l=$(limit_of 10); OUT=$(printf '%s' "$OUT" | jq -c --argjson n "$l" '.suggested = ((.suggested // [])[0:$n])'); fi
+      ''|list) allow 'topics list' 0 limit; limit_of 10; call GET /agent/topics '' auth
+        if [ "$HAVE_JQ" = 1 ]; then OUT=$(printf '%s' "$OUT" | jq -c --argjson n "$LIMIT" '.suggested = ((.suggested // [])[0:$n])'); fi
         emit "$OUT" ;;
       follow)
         allow 'topics follow' any key id tier
@@ -333,12 +339,12 @@ case "$cmd" in
       recent)
         allow 'breaking recent' 0 days limit would-send cursor
         days=$(f days); days=${days:-7}; [[ $days =~ ^[1-7]$ ]] || die 6 invalid_field '--days must be 1 to 7.'
+        if [ -n "$(f limit)$(f would_send)" ]; then needjq 'breaking recent --limit/--would-send'; fi
+        limit_of 25
         args=("days=$days"); [ -n "$(f cursor)" ] && args+=("cursor=$(f cursor)")
         call GET /agent/breaking/recent '' auth "${args[@]}"
-        if [ -n "$(f limit)$(f would_send)" ]; then needjq 'breaking recent --limit/--would-send'; fi
         if [ "$HAVE_JQ" = 1 ]; then
-          l=$(limit_of 25)
-          OUT=$(printf '%s' "$OUT" | jq -c --argjson n "$l" --arg w "$(f would_send)" '.events = ([(.events // [])[] | select($w == "" or .would_send)][0:$n])')
+          OUT=$(printf '%s' "$OUT" | jq -c --argjson n "$LIMIT" --arg w "$(f would_send)" '.events = ([(.events // [])[] | select($w == "" or .would_send)][0:$n])')
         fi
         emit "$OUT" ;;
       show) allow 'breaking show' 1; [[ ${POS[0]:-} =~ ^[0-9]+$ ]] || usage 'breaking show <event_id>'; call GET "/agent/breaking/${POS[0]}" '' auth; emit "$OUT" ;;
@@ -353,9 +359,9 @@ case "$cmd" in
         if [ -n "$(f format)" ]; then [[ $(f format) =~ ^(text|json|html)$ ]] || usage '--format is text, json or html.'; d+=",\"format\":\"$(f format)\""; fi
         if [ -n "$(f hour)" ]; then [[ $(f hour) =~ ^(7|12|18|21)$ ]] || die 6 invalid_preference '--hour must be 7, 12, 18 or 21.'; d+=",\"hour_local\":$(f hour)"; fi
         [ -n "$(f tz)" ] && d+=",\"tz\":$(jstr "$(f tz)")"
-        [ -n "$(f digest)" ] && d+=",\"on\":$(onoff digest "$(f digest)")"
+        if [ -n "$(f digest)" ]; then onoff digest "$(f digest)"; d+=",\"on\":$ONOFF"; fi
         [ -n "$d" ] && body+=",\"digest\":{${d#,}}"
-        [ -n "$(f nudges)" ] && body+=",\"nudges\":$(onoff nudges "$(f nudges)")"
+        if [ -n "$(f nudges)" ]; then onoff nudges "$(f nudges)"; body+=",\"nudges\":$ONOFF"; fi
         [ -n "$body" ] || usage 'prefs set [--format text|json|html] [--hour 7|12|18|21] [--tz Zone] [--digest on|off] [--nudges on|off]'
         call PATCH /agent/preferences "{${body#,}}" auth; emit "$OUT" ;;
       *) usage 'prefs get | set' ;;
