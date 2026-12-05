@@ -20,6 +20,8 @@ repository, and the copy served at https://indianopinion.org/agents/cli/ is rebu
 4. Run `npm test`. Add or update tests for any behaviour you change; they run against the local REST
    stub in `test/stub-rest.mjs` and must not use the network. The MCP bridge test needs a checkout of
    https://github.com/IndianOpinion/mcp at `../mcp` (or `IO_MCP_DIR`) with `npm ci` run in it.
+   `io.sh` also has tests that need only bash and [bats](https://github.com/bats-core/bats-core):
+   `bats test/io-sh.bats` (a fake curl on PATH, no network).
 5. If you add a command or flag, update `SPEC` and `COMMANDS` in `bin/indianopinion.mjs`, `io.sh`, the
    README and, when the skill text changes, `skill/SKILL.md` (`indianopinion skill install --print`).
 6. A release bumps `version` in `package.json`, `VERSION` in `bin/indianopinion.mjs` and
