@@ -11,10 +11,15 @@ The package is not on the npm registry yet (the first publish is pending), so in
 repository or from the site:
 
 ```sh
-npm i -g github:IndianOpinion/cli                         # this repository, the newest release
+npm i -g github:IndianOpinion/cli#v0.2.2                  # this repository, a release tag
+npm i -g github:IndianOpinion/cli                         # this repository, the main branch
 npm i -g https://indianopinion.org/agents/cli/latest.tgz   # the copy the site serves
 npx --yes github:IndianOpinion/cli briefs --q "monsoon"   # run once without installing
 ```
+
+`github:IndianOpinion/cli` without a tag installs whatever is on `main`, which can be ahead of the
+newest release; add `#v<version>` (see [Releases](https://github.com/IndianOpinion/cli/releases))
+to install a tagged release.
 
 Check a site download against `https://indianopinion.org/agents/cli/SHA256SUMS` or `latest.json`
 (`{version, url, sha256}`). After the first npm publish, `npm i -g indianopinion` and
@@ -159,7 +164,8 @@ to trust the workflow, because GitHub creates a missing environment on first use
 Each release after that:
 
 1. Bump `version` in `package.json`, `VERSION` in `bin/indianopinion.mjs` and `IO_SH_VERSION` in
-   `io.sh` (the test workflow fails if they differ), and add a `CHANGELOG.md` entry.
+   `io.sh` (the test workflow fails if they differ), add a `CHANGELOG.md` entry, and update the
+   `github:IndianOpinion/cli#v<version>` install line at the top of this README.
 2. Merge to `main`, then create a GitHub release with the tag `v<version>` on that `main` commit.
 3. A reviewer of the `npm` environment approves the run. The `publish` workflow then checks that the
    tagged commit is on `main`, that the tag matches the version, and that a GitHub prerelease carries a

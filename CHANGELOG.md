@@ -12,6 +12,7 @@ All notable changes to the `indianopinion` npm package. The format follows
 - `io.sh` with jq prints an error from the API in the CLI's shape, `{"ok":false,"error":...,"message":...,"status":...}` plus `field`, `allowed`, `attempts_left`, `suggestion`, `options`, `scope` and `retry_after` when the API sends them, instead of the API's own body (WordPress's `{code, message, data}`). A body that is not JSON gives `http_<status>`, as in the CLI. Without jq the body is still passed through unchanged (#29).
 - `brief --include coverage` returns the per-outlet framing as `coverage` (`[{outlet, framing, note}]`, the MCP `get_brief` shape) instead of under the REST name `stances`, in the CLI and in `io.sh`. With `--include`, `stances` is no longer in the output; without `--include` the REST payload is unchanged (#27).
 - `briefs --category` with a category that matches nothing no longer looks like a quiet day: when the category is not among those of the newest 100 briefs, the empty answer carries a `warning` and `categories_seen`, in the CLI and in `io.sh` with jq. The exit code stays 0, because the API keeps no list of categories to check against. README and SKILL.md say how `--category` matches and how to list the categories in use (#30).
+- README: `npm i -g github:IndianOpinion/cli` installs the `main` branch, not "the newest release" as the comment said; a `#v0.2.2` line installs the tagged release. The registry package is still unpublished (#1).
 
 ## [0.2.2] - 2026-10-22
 
