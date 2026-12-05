@@ -8,8 +8,9 @@
 #   ~/bin/io digest | jq '.stories[] | {title, url}'
 # Output: with jq installed, the same JSON as the indianopinion CLI (briefs as
 # {ok, count, items, next_cursor} with post_id, summary and so on); without jq,
-# the API's JSON unchanged. Flags that need reshaping (digest --limit, breaking
-# recent --limit or --would-send, brief --include) need jq and say so.
+# the API's JSON unchanged. Flags that need reshaping (digest --limit, topics
+# list --limit, breaking recent --limit or --would-send, brief --include) need
+# jq and say so.
 # A flag a command does not take is a usage error (exit 2), never ignored.
 # Exit codes: 0 ok, 1 unexpected, 2 usage, 3 auth, 4 not found, 5 rate
 # limited, 6 validation, 7 network or server, 8 needs a choice.
@@ -269,7 +270,9 @@ case "$cmd" in
     emit "$OUT" ;;
   topics)
     case "$sub" in
-      ''|list) allow 'topics list' 0 limit; call GET /agent/topics '' auth
+      ''|list) allow 'topics list' 0 limit
+        if [ -n "$(f limit)" ]; then needjq 'topics list --limit'; fi
+        call GET /agent/topics '' auth
         if [ "$HAVE_JQ" = 1 ]; then l=$(limit_of 10); OUT=$(printf '%s' "$OUT" | jq -c --argjson n "$l" '.suggested = ((.suggested // [])[0:$n])'); fi
         emit "$OUT" ;;
       follow)
