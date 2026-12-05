@@ -298,7 +298,7 @@ function printText(cmd, data) {
       w(`# ${data.title}`); w(`${data.section || ''} | ${data.published || ''} | ${data.corroboration} outlets`); w(data.url); w('');
       if (data.brief) { w(data.brief); w(''); }
       if (data.analysis) { w('Analysis: ' + data.analysis); w(''); }
-      for (const s of data.stances || []) w(`- ${s.outlet}: ${s.stance}${s.note ? ` (${s.note})` : ''}`);
+      for (const s of data.coverage || coverageOf(data.stances)) w(`- ${s.outlet}: ${s.framing}${s.note ? ` (${s.note})` : ''}`);
       return;
     case 'digest':
       w(`Indian Opinion digest ${data.date}${data.lead ? `: ${data.lead}` : ''}`); w(data.web_url || '');
@@ -400,6 +400,7 @@ async function cmdBriefs(flags) {
 }
 
 const INCLUDE_FIELDS = ['brief', 'analysis', 'coverage', 'sources'];
+const coverageOf = (stances) => (stances || []).map((s) => ({ outlet: s.outlet, framing: s.stance, note: s.note || null }));
 
 async function cmdBrief(pos, flags) {
   const v = pos[0];
@@ -433,7 +434,10 @@ async function cmdBrief(pos, flags) {
     if (!inc.includes('analysis')) delete b.analysis;
     if (!inc.includes('brief')) delete b.brief;
     if (!inc.includes('sources')) delete b.sources;
-    if (!inc.includes('coverage')) delete b.stances;
+    // The REST payload calls the per-outlet framing "stances" ({outlet, stance, note}); --include
+    // names it "coverage", so return it under that name and in the MCP get_brief shape (#27).
+    if (inc.includes('coverage')) b.coverage = coverageOf(b.stances);
+    delete b.stances;
   }
   return b;
 }
