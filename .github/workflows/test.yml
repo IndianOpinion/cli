@@ -2,10 +2,15 @@ name: test
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -16,6 +21,8 @@ jobs:
         node: [20, 22, 24]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
@@ -26,5 +33,48 @@ jobs:
           grep -q "IO_SH_VERSION=$v" io.sh
       - name: Tests (CLI and io.sh against the local REST stub)
         run: node --test test/*.test.mjs
+      - name: Install bats
+        run: sudo apt-get update -q && sudo apt-get install -y -q bats
+      - name: io.sh tests (bats)
+        run: |
+          set -euo pipefail
+          if ls test/*.bats >/dev/null 2>&1; then bats test/; else echo "no bats files in test/"; fi
       - name: Package contents
-        run: npm pack --dry-run
+        run: |
+          set -euo pipefail
+          npm pack --dry-run --json > pack.json
+          for f in bin/indianopinion.mjs skill/SKILL.md README.md LICENSE CHANGELOG.md package.json; do
+            jq -e --arg f "$f" '.[0].files | map(.path) | index($f) != null' pack.json >/dev/null \
+              || { echo "::error::$f is missing from the package"; exit 1; }
+          done
+
+  # The `mcp` subcommand bridges stdio to the io-mcp Worker. Its test needs the
+  # Worker source, so check out the public IndianOpinion/mcp repository next to
+  # this one and fail if the test is skipped.
+  mcp-bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: cli
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: IndianOpinion/mcp
+          path: mcp
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Worker dependencies
+        working-directory: mcp
+        run: npm ci --omit=dev --ignore-scripts
+      - name: MCP bridge test (must not skip)
+        working-directory: cli
+        env:
+          IO_MCP_DIR: ${{ github.workspace }}/mcp
+        run: |
+          set -euo pipefail
+          node --test --test-reporter=tap --test-name-pattern='^mcp:' test/cli.test.mjs | tee tap.txt
+          grep -qx '# pass 1' tap.txt
+          grep -qx '# skipped 0' tap.txt
