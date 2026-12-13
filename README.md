@@ -107,7 +107,12 @@ and the remote server) return at most 25 items per call; page on with their curs
 Token order: `--token` (visible in `ps`, avoid), `IO_TOKEN`, then
 `${XDG_CONFIG_HOME:-~/.config}/indianopinion/token` (written by `login verify` with mode 0600, directory
 0700). `IO_API` changes the REST base (default `https://indianopinion.org/wp-json/io/v1`), `IO_MCP_URL`
-the MCP endpoint for `mcp`, `IO_EMAIL` the default for `login`.
+the MCP endpoint for `mcp`, `IO_EMAIL` the default for `login`. `IO_TIMEOUT` is how many seconds one
+request may take, connect to last byte (default 30); a server that does not answer in time is a
+`network` error, exit 7. A 200 whose JSON is not the documented shape (for `briefs`, an object with an
+`items` list of briefs that each have an `id` and a `title`; for `brief`, one such brief) is a
+`bad_response` error, exit 7, so a broken answer never looks like "no news". `io.sh` checks the shape
+only when jq is installed.
 
 ### MCP bridge
 

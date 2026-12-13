@@ -24,6 +24,9 @@ TOKEN_FILE="$CONF/token"
 UA="indianopinion-io.sh/$IO_SH_VERSION (+https://indianopinion.org/agents/)"
 HAVE_JQ=0; command -v jq >/dev/null 2>&1 && HAVE_JQ=1
 [ -n "${IO_SH_NO_JQ:-}" ] && HAVE_JQ=0   # tests: behave as if jq were absent
+# Seconds a request may take, connect to last byte (curl --max-time), as in the CLI (#41).
+TIMEOUT=${IO_TIMEOUT:-30}
+[[ $TIMEOUT =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ $TIMEOUT =~ [1-9] ]] || TIMEOUT=30
 
 jstr() { # JSON string literal
   local s=$1 out='' c i
@@ -78,7 +81,11 @@ call() {
     args+=(-H "Authorization: Bearer $tok")
   fi
   [ -n "$body" ] && args+=(-X "$method" -H 'Content-Type: application/json' --data-binary "$body")
-  out=$(curl "${args[@]}" "$API$path" 2>/dev/null) || die 7 network "could not reach $API"
+  local rc=0
+  out=$(curl --max-time "$TIMEOUT" "${args[@]}" "$API$path" 2>/dev/null) || rc=$?
+  # curl exit 28: the deadline passed. A stalled server ends here instead of hanging (#41).
+  [ "$rc" != 28 ] || die 7 network "no answer from $API within $TIMEOUT s (set IO_TIMEOUT to wait longer)"
+  [ "$rc" = 0 ] || die 7 network "could not reach $API"
   status=${out##*$'\n'}; out=${out%$'\n'*}
   code=$(exit_for "$status" "$out")
   if [ "$code" != 0 ]; then
@@ -99,6 +106,13 @@ JQ_APIERR='($s | tonumber) as $st | ((try fromjson catch null) | if type == "obj
      status: $st}
   + ($d | with_entries(select(.key | IN("field", "allowed", "attempts_left", "suggestion", "options", "scope"))))
   + (if $d.retry_after != null then {retry_after: ($d.retry_after | tonumber? // $d.retry_after)} else {} end)'
+
+# A 200 that is not the documented shape is a broken answer, not "no news" (#41). Checked with jq
+# only; without jq io.sh passes the API's body through unchanged.
+JQ_ID='def isid: (type == "number" and . > 0 and floor == .) or (type == "string" and test("^[0-9]+$"));'
+JQ_ISBRIEF="$JQ_ID"' def isbrief: type == "object" and (.id | isid) and (.title | type) == "string";'
+JQ_ISBRIEFS="$JQ_ISBRIEF"' type == "object" and (.items | type) == "array" and all(.items[]; isbrief)'
+badshape() { die 7 bad_response "$1 answered JSON that is not $2."; }
 
 emit() { # print JSON (pretty on a terminal when jq is there)
   if [ -t 1 ] && [ "$HAVE_JQ" = 1 ]; then printf '%s\n' "$1" | jq .; else printf '%s\n' "$1"; fi
@@ -203,7 +217,7 @@ io.sh $IO_SH_VERSION: Indian Opinion from bash and curl. Guide: https://indianop
   io token list | new [--label L] | revoke <id> --yes
   io browser-link
   io doctor
-Global: --token T, --api URL, --json (JSON is the only output). Env: IO_TOKEN, IO_API, IO_EMAIL, XDG_CONFIG_HOME.
+Global: --token T, --api URL, --json (JSON is the only output). Env: IO_TOKEN, IO_API, IO_TIMEOUT (seconds per request, default 30), IO_EMAIL, XDG_CONFIG_HOME.
 With jq the output matches the indianopinion CLI; without jq it is the API's JSON. A flag a command does not take is exit 2.
 Exit codes: 0 ok, 2 usage, 3 auth, 4 not found, 5 rate limited, 6 validation, 7 network, 8 choose.
 EOF
@@ -286,17 +300,19 @@ case "$cmd" in
     args=("limit=$l"); [ -n "$q" ] && args+=("q=$q"); [ -n "$c" ] && args+=("category=$c"); [ -n "$s" ] && args+=("since=$s"); [ -n "$u" ] && args+=("until=$u"); [ -n "$n" ] && args+=("cursor=$n")
     call GET /briefs '' '' "${args[@]}"
     if [ "$HAVE_JQ" = 1 ]; then
+      printf '%s' "$OUT" | jq -e "$JQ_ISBRIEFS" >/dev/null 2>&1 || badshape /briefs 'a list of briefs ({items: [{id, title, ...}]})'
       OUT=$(printf '%s' "$OUT" | jq -c --arg api "$API" --arg q "$q" --arg c "$c" --arg s "$s" --arg u "$u" "$JQ_COMPACT"'
         {ok: true, count: ((.items // []) | length), items: [(.items // [])[] | compact($api)],
          next_cursor: (if .next_cursor then ({n: .next_cursor} + (if $q != "" then {q: $q} else {} end) + (if $c != "" then {c: $c} else {} end)
-           + (if $s != "" then {s: $s} else {} end) + (if $u != "" then {u: $u} else {} end) | tojson | @base64 | gsub("="; "") | gsub("\\+"; "-") | gsub("/"; "_")) else null end)}')
+           + (if $s != "" then {s: $s} else {} end) + (if $u != "" then {u: $u} else {} end) | tojson | @base64 | gsub("="; "") | gsub("\\+"; "-") | gsub("/"; "_")) else null end)}') \
+        || badshape /briefs 'a list of briefs ({items: [{id, title, ...}]})'
       # An unknown --category is an empty page, exit 0: say so, as the CLI does (#30). The sample
       # request runs in a subshell on purpose, so that if it fails the answer is kept without a hint.
       if [ -n "$c" ] && [ -z "$cur" ] && [ "$(printf '%s' "$OUT" | jq '.count')" = 0 ]; then
         page=$OUT
         sample=$(call GET /briefs '' '' 'limit=100' 2>/dev/null && printf '%s' "$OUT") || sample=''
         OUT=$page
-        if [ -n "$sample" ]; then
+        if [ -n "$sample" ] && printf '%s' "$sample" | jq -e "$JQ_ISBRIEFS" >/dev/null 2>&1; then
           OUT=$(printf '%s' "$sample" | jq -c --argjson page "$page" --arg c "$c" '(.items // []) as $it
             | ([$it[] | .section | select(. != null and . != "")] | unique | sort_by(ascii_downcase)) as $seen
             | if any($seen[]; ascii_downcase == ($c | ascii_downcase)) then $page
@@ -321,17 +337,21 @@ case "$cmd" in
       if [[ $path =~ /wp-json/io/v1/brief/([0-9]+) ]]; then id=${BASH_REMATCH[1]}
       else
         path=${path%.md}; [[ $path == */ ]] || path+=/
-        page=$(curl -sS -A "$UA" -H 'Accept: text/html' -w '\n%{http_code}' "$SITE$path" 2>/dev/null) || die 7 network "could not reach $SITE"
+        page=$(curl -sS --max-time "$TIMEOUT" -A "$UA" -H 'Accept: text/html' -w '\n%{http_code}' "$SITE$path" 2>/dev/null) || die 7 network "could not reach $SITE"
         st=${page##*$'\n'}; [ "$st" = 404 ] && die 4 not_found 'No such page.'
         id=$(printf '%s' "$page" | grep -o '/wp-json/io/v1/brief/[0-9]*' | head -1 | sed 's#.*/##')
         [ -n "$id" ] || die 4 not_found 'That page is not a published brief.'
       fi
     fi
     call GET "/brief/$id" '' ''
+    if [ "$HAVE_JQ" = 1 ]; then
+      printf '%s' "$OUT" | jq -e "$JQ_ISBRIEF"' isbrief' >/dev/null 2>&1 || badshape "/brief/$id" 'a brief ({id, title, ...})'
+    fi
     if [ -n "$inc" ]; then
       OUT=$(printf '%s' "$OUT" | jq -c --arg inc "$inc" '($inc | split(",")) as $i | if ($i | index("analysis")) then . else del(.analysis) end
         | if ($i | index("brief")) then . else del(.brief) end | if ($i | index("sources")) then . else del(.sources) end
-        | if ($i | index("coverage")) then .coverage = [(.stances // [])[] | {outlet, framing: .stance, note: (.note // null)}] else . end | del(.stances)')
+        | if ($i | index("coverage")) then .coverage = [(.stances // [])[] | {outlet, framing: .stance, note: (.note // null)}] else . end | del(.stances)') \
+        || badshape "/brief/$id" 'a brief ({id, title, ...})'
     fi
     emit "$OUT" ;;
   topics)
@@ -438,12 +458,12 @@ case "$cmd" in
     add jq true "$( [ "$HAVE_JQ" = 1 ] && echo 'found: output matches the CLI' || echo 'not found: output is the API JSON' )"
     # No token is the normal first-run state: reported, not a failure (#22).
     t=$(token); if [ -n "$t" ]; then add token true "$(printf '%s' "$t" | cut -d_ -f2)"; else checks+=('{"name":"token","ok":false,"required":false,"detail":"none (not signed in); run io login start --email <address>"}'); fi
-    if r=$(curl -sS -o /dev/null -w '%{http_code}' -A "$UA" "$API/briefs?limit=1" 2>/dev/null) && [ "$r" = 200 ]; then add 'public api' true "$API"; else add 'public api' false "HTTP ${r:-000} from $API/briefs"; fi
-    if r=$(curl -sS -o /dev/null -w '%{http_code}' -A "$UA" "$API/agent" 2>/dev/null) && [ "$r" = 200 ]; then add 'agent api' true answering; else add 'agent api' false "HTTP ${r:-000}"; fi
+    if r=$(curl -sS --max-time "$TIMEOUT" -o /dev/null -w '%{http_code}' -A "$UA" "$API/briefs?limit=1" 2>/dev/null) && [ "$r" = 200 ]; then add 'public api' true "$API"; else add 'public api' false "HTTP ${r:-000} from $API/briefs"; fi
+    if r=$(curl -sS --max-time "$TIMEOUT" -o /dev/null -w '%{http_code}' -A "$UA" "$API/agent" 2>/dev/null) && [ "$r" = 200 ]; then add 'agent api' true answering; else add 'agent api' false "HTTP ${r:-000}"; fi
     if [ -n "$t" ]; then
-      if r=$(curl -sS -o /dev/null -w '%{http_code}' -A "$UA" -H "Authorization: Bearer $t" "$API/agent/me" 2>/dev/null) && [ "$r" = 200 ]; then add 'token valid' true accepted; else add 'token valid' false "HTTP ${r:-000}"; fi
+      if r=$(curl -sS --max-time "$TIMEOUT" -o /dev/null -w '%{http_code}' -A "$UA" -H "Authorization: Bearer $t" "$API/agent/me" 2>/dev/null) && [ "$r" = 200 ]; then add 'token valid' true accepted; else add 'token valid' false "HTTP ${r:-000}"; fi
     fi
-    latest=$(curl -sS -A "$UA" "$SITE/agents/cli/latest.json" 2>/dev/null | grep -o '"version" *: *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+    latest=$(curl -sS --max-time "$TIMEOUT" -A "$UA" "$SITE/agents/cli/latest.json" 2>/dev/null | grep -o '"version" *: *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
     if [ -z "$latest" ]; then add version true "this $IO_SH_VERSION (latest.json unreachable)"
     elif [ "$(printf '%s\n%s\n' "$IO_SH_VERSION" "$latest" | sort -V | head -1)" = "$IO_SH_VERSION" ] && [ "$IO_SH_VERSION" != "$latest" ]; then add version false "this $IO_SH_VERSION, latest $latest: download io.sh again"
     else add version true "this $IO_SH_VERSION, latest $latest"; fi
