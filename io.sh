@@ -149,7 +149,9 @@ window() {
 }
 
 # Parse --flag value pairs into F_<name> (dashes become underscores); SEEN lists the flags given.
-POS=(); SEEN=()
+# A flag with no value goes into NOVAL; allow() reports it after the unknown-flag check, so an
+# unknown flag is called unknown whether or not a value follows it (#40).
+POS=(); SEEN=(); NOVAL=()
 parse() {
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -157,7 +159,8 @@ parse() {
       --yes|--on|--off|--would-send|--json|--print) local k=${1#--}; SEEN+=("$k"); k=${k//-/_}; printf -v "F_$k" '%s' 1 ;;
       --text) usage 'io.sh prints JSON only (pipe it to jq for text)' ;;
       --*=*) local k=${1%%=*}; k=${k#--}; SEEN+=("$k"); k=${k//-/_}; printf -v "F_$k" '%s' "${1#*=}" ;;
-      --*) local k=${1#--}; SEEN+=("$k"); k=${k//-/_}; [ $# -ge 2 ] && [[ $2 != --* ]] || usage "$1 needs a value"; printf -v "F_$k" '%s' "$2"; shift ;;
+      --*) local k=${1#--}; SEEN+=("$k"); k=${k//-/_}
+        if [ $# -ge 2 ] && [[ $2 != --* ]]; then printf -v "F_$k" '%s' "$2"; shift; else NOVAL+=("$1"); fi ;;
       *) POS+=("$1") ;;
     esac
     shift
@@ -172,6 +175,7 @@ allow() {
     for a in "$@" json token api; do [ "$k" = "$a" ] && ok=1; done
     [ $ok = 1 ] || usage "unknown flag --$k for \"$cmdname\"; it takes: $( [ $# -gt 0 ] && printf -- '--%s ' "$@" || printf 'no flags ')(and --json, --token, --api)"
   done
+  [ ${#NOVAL[@]} -eq 0 ] || usage "${NOVAL[0]} needs a value"
   [ "$maxpos" = any ] || [ ${#POS[@]} -le "$maxpos" ] || usage "\"$cmdname\" does not take \"${POS[*]:$maxpos}\""
 }
 # Validators that can fail set a variable instead of printing their result. Call them directly,

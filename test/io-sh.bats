@@ -76,3 +76,34 @@ requests() { grep -c . "$CURL_LOG" || true; }
   run grep -nE '\$\((limit_of|onoff|usage|die|needjq|isotime|allow)\b' "$IOSH"
   [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
+
+# #40: an unknown flag is reported as unknown even with nothing after it; a known flag with no
+# value still needs a value. Neither sends a request.
+@test "#40: an unknown flag with no value is an unknown flag, not a missing value" {
+  for c in briefs me topics 'topics list' 'breaking recent' 'prefs set'; do
+    : > "$CURL_LOG"
+    # shellcheck disable=SC2086
+    run --separate-stderr bash "$IOSH" $c --bogus
+    [ "$status" -eq 2 ] || { echo "$c --bogus: exit $status"; false; }
+    [ -z "$output" ] || { echo "$c --bogus: stdout: $output"; false; }
+    [[ $stderr == *'unknown flag --bogus for '* ]] || { echo "$c --bogus: $stderr"; false; }
+    [[ $stderr != *'needs a value'* ]]
+    [ "$(requests)" -eq 0 ] || { echo "$c --bogus: a request went out"; false; }
+  done
+}
+
+@test "#40: a known flag with no value still needs a value" {
+  for f in --limit --q --api --token; do
+    : > "$CURL_LOG"
+    run --separate-stderr bash "$IOSH" briefs "$f"
+    [ "$status" -eq 2 ] || { echo "briefs $f: exit $status"; false; }
+    [[ $stderr == *"\"$f needs a value\""* ]] || { echo "briefs $f: $stderr"; false; }
+    [ "$(requests)" -eq 0 ]
+  done
+}
+
+@test "#40: an unknown flag is named first even when a known flag lacks its value" {
+  run --separate-stderr bash "$IOSH" briefs --limit --bogus
+  [ "$status" -eq 2 ]
+  [[ $stderr == *'unknown flag --bogus for \"briefs\"'* ]]
+}
