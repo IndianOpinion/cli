@@ -167,6 +167,10 @@ function saveToken(token) {
 }
 
 const apiBase = (flags) => String(flags.api || env.IO_API || DEFAULT_API).replace(/\/+$/, '');
+/** Seconds a request may take, connect to last byte: IO_TIMEOUT, default 30 (#41). */
+export const timeoutSeconds = () => { const n = Number(env.IO_TIMEOUT); return Number.isFinite(n) && n > 0 ? n : 30; };
+const isTimeout = (e) => !!e && (e.name === 'TimeoutError' || e.name === 'AbortError' || (e.cause && e.cause.name === 'TimeoutError'));
+const timeoutError = (url) => new CliError(EXIT.network, 'network', `No answer from ${url.origin} within ${timeoutSeconds()} s (set IO_TIMEOUT to wait longer).`, { timeout: timeoutSeconds() });
 const siteBase = (flags) => new URL(apiBase(flags)).origin;
 
 // ---------------------------------------------------------------- HTTP
@@ -191,13 +195,16 @@ async function api(flags, method, p, { query, body, auth = false } = {}) {
     if (!t) throw new CliError(EXIT.auth, 'missing_token', `No token. Sign up with "indianopinion login start --email <address>" then "login verify", or set IO_TOKEN. Guide: ${DOCS}`);
     headers.Authorization = `Bearer ${t}`;
   }
-  let res;
+  let res; let text;
   try {
-    res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    // One deadline for the whole exchange, body included: a server that accepts and stalls
+    // ends as a network error (exit 7), not a hang (#41).
+    res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutSeconds() * 1000) });
+    text = await res.text();
   } catch (e) {
+    if (isTimeout(e)) throw timeoutError(url);
     throw new CliError(EXIT.network, 'network', `Could not reach ${url.origin} (${e.cause ? e.cause.code || e.cause.message : e.message}).`);
   }
-  const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
   if (!res.ok || (data && data.ok === false)) {
@@ -216,6 +223,22 @@ async function api(flags, method, p, { query, body, auth = false } = {}) {
 }
 
 // ---------------------------------------------------------------- helpers
+
+const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+const isId = (x) => (typeof x === 'number' && Number.isInteger(x) && x > 0) || (typeof x === 'string' && /^\d+$/.test(x));
+/** A brief as the API sends it: an object with an id and a title. */
+export const isBrief = (b) => isObject(b) && isId(b.id) && typeof b.title === 'string';
+/**
+ * A 200 that is not the documented shape is a broken answer, not "no news": bad_response,
+ * exit 7, as a body that is not JSON already is (#41).
+ */
+function badShape(p, what) {
+  return new CliError(EXIT.network, 'bad_response', `${p} answered JSON that is not ${what}.`);
+}
+export function checkBriefList(res, p = '/briefs') {
+  if (!isObject(res) || !Array.isArray(res.items) || !res.items.every(isBrief)) throw badShape(p, 'a list of briefs ({items: [{id, title, ...}]})');
+  return res;
+}
 
 function sentences(t, max = 400) {
   if (!t) return '';
@@ -377,7 +400,7 @@ function timeFlag(flags, name) {
 async function categoryHint(flags, c, sample) {
   let items = sample;
   if (!items) {
-    try { items = (await api(flags, 'GET', '/briefs', { query: { limit: 100 } })).items || []; } catch { return {}; }
+    try { items = checkBriefList(await api(flags, 'GET', '/briefs', { query: { limit: 100 } })).items; } catch { return {}; }
   }
   const seen = [...new Set(items.map((b) => b.section).filter(Boolean))].sort((x, y) => x.localeCompare(y));
   if (seen.some((s) => s.toLowerCase() === String(c).toLowerCase())) return {};
@@ -404,7 +427,7 @@ async function cmdBriefs(flags) {
   // Since 17 October 2026 the route filters and pages itself (q, category, cursor) and
   // answers next_cursor; an origin without that support answers without it, and then the CLI
   // filters a window of the newest 100 as before.
-  let res = await api(flags, 'GET', '/briefs', { query: { limit, since: st.s, until: st.u, q: st.q, category: st.c, cursor: st.n } });
+  let res = checkBriefList(await api(flags, 'GET', '/briefs', { query: { limit, since: st.s, until: st.u, q: st.q, category: st.c, cursor: st.n } }));
   if ('next_cursor' in res) {
     let items = res.items || [];
     let n = res.next_cursor || null;
@@ -419,7 +442,7 @@ async function cmdBriefs(flags) {
     const out = { ok: true, count: items.length, items: items.map((b) => compact(b, a)), next_cursor: n ? Buffer.from(JSON.stringify({ n, q: st.q, c: st.c, s: st.s, u: st.u })).toString('base64url') : null };
     return st.c && !items.length && !flags.cursor ? { ...out, ...(await categoryHint(flags, st.c)) } : out;
   }
-  res = await api(flags, 'GET', '/briefs', { query: { limit: filtering ? 100 : Math.min(100, (st.o || 0) + limit + 1), since: st.s } });
+  res = checkBriefList(await api(flags, 'GET', '/briefs', { query: { limit: filtering ? 100 : Math.min(100, (st.o || 0) + limit + 1), since: st.s } }));
   const sample = res.items || [];
   let items = sample;
   if (st.q) { const ws = st.q.toLowerCase().split(/\s+/).filter(Boolean); items = items.filter((b) => { const h = [b.title, b.brief, b.section, ...(b.keywords || [])].join(' ').toLowerCase(); return ws.every((x) => h.includes(x)); }); }
@@ -448,7 +471,7 @@ async function cmdBrief(pos, flags) {
     else {
       let p = u.pathname.replace(/\.md$/, ''); if (!p.endsWith('/')) p += '/';
       let html = '';
-      try { const r = await fetch(site.origin + p, { headers: { 'User-Agent': UA, Accept: 'text/html' } }); if (r.status === 404) throw new CliError(EXIT.notfound, 'not_found', 'No such page.'); html = await r.text(); } catch (e) { if (e instanceof CliError) throw e; throw new CliError(EXIT.network, 'network', e.message); }
+      try { const r = await fetch(site.origin + p, { headers: { 'User-Agent': UA, Accept: 'text/html' }, signal: AbortSignal.timeout(timeoutSeconds() * 1000) }); if (r.status === 404) throw new CliError(EXIT.notfound, 'not_found', 'No such page.'); html = await r.text(); } catch (e) { if (e instanceof CliError) throw e; if (isTimeout(e)) throw timeoutError(site); throw new CliError(EXIT.network, 'network', e.message); }
       const j = html.match(/\/wp-json\/io\/v1\/brief\/(\d+)/);
       if (!j) throw new CliError(EXIT.notfound, 'not_found', 'That page is not a published brief.');
       id = j[1];
@@ -463,6 +486,7 @@ async function cmdBrief(pos, flags) {
     }
   }
   const b = await api(flags, 'GET', `/brief/${id}`);
+  if (!isBrief(b)) throw badShape(`/brief/${id}`, 'a brief ({id, title, ...})');
   if (inc) {
     if (!inc.includes('analysis')) delete b.analysis;
     if (!inc.includes('brief')) delete b.brief;
@@ -619,7 +643,7 @@ async function cmdDoctor(flags) {
   try { await api(flags, 'GET', '/agent'); checks.push({ name: 'agent api', ok: true, detail: 'answering' }); } catch (e) { checks.push({ name: 'agent api', ok: false, detail: e.message }); }
   if (t) { try { await api(flags, 'GET', '/agent/me', { auth: true }); checks.push({ name: 'token valid', ok: true, detail: 'accepted' }); } catch (e) { checks.push({ name: 'token valid', ok: false, detail: e.message }); } }
   try {
-    const r = await fetch(`${siteBase(flags)}/agents/cli/latest.json`, { headers: { 'User-Agent': UA } });
+    const r = await fetch(`${siteBase(flags)}/agents/cli/latest.json`, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(timeoutSeconds() * 1000) });
     const j = r.ok ? await r.json() : null;
     // Only an older build fails (#4): a from-source or not-yet-published build newer than the
     // site's latest.json is fine, and says so.
@@ -744,7 +768,7 @@ Usage: indianopinion <command> [flags]   (--json or --text; JSON by default when
 
 ${COMMANDS.map((c) => `  ${(c.cmd + ' ' + c.flags.join(' ')).trimEnd()}\n      ${c.does}${c.auth ? ' [token]' : ''}`).join('\n')}
 
-Environment: IO_TOKEN (token), IO_API (REST base, default ${DEFAULT_API}), IO_MCP_URL, IO_EMAIL, XDG_CONFIG_HOME, NO_COLOR
+Environment: IO_TOKEN (token), IO_API (REST base, default ${DEFAULT_API}), IO_TIMEOUT (seconds per request, default 30), IO_MCP_URL, IO_EMAIL, XDG_CONFIG_HOME, NO_COLOR
 Token file: ${tokenFile()} (0600)
 Exit codes: 0 ok, 1 unexpected, 2 usage (an unknown flag too), 3 auth, 4 not found, 5 rate limited, 6 validation, 7 network or server, 8 needs a choice
 `;
@@ -760,7 +784,7 @@ export async function main(argv) {
   const cmd = alias[cmd0] || cmd0;
   if (flags.version) { process.stdout.write(json ? JSON.stringify({ version: VERSION }) + '\n' : VERSION + '\n'); return 0; }
   if (!cmd || cmd === 'help' || (flags.help && !cmd)) {
-    if (json && flags.help) process.stdout.write(JSON.stringify({ name: 'indianopinion', version: VERSION, docs: DOCS, commands: COMMANDS, exit_codes: EXIT, env: ['IO_TOKEN', 'IO_API', 'IO_MCP_URL', 'IO_EMAIL'], token_file: tokenFile() }, null, 2) + '\n');
+    if (json && flags.help) process.stdout.write(JSON.stringify({ name: 'indianopinion', version: VERSION, docs: DOCS, commands: COMMANDS, exit_codes: EXIT, env: ['IO_TOKEN', 'IO_API', 'IO_TIMEOUT', 'IO_MCP_URL', 'IO_EMAIL'], token_file: tokenFile() }, null, 2) + '\n');
     else process.stdout.write(helpText());
     return cmd ? 0 : (flags.help ? 0 : 2);
   }
