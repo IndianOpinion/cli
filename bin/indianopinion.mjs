@@ -759,6 +759,11 @@ export async function main(argv) {
   const alias = { signup: 'login', whoami: 'me', tokens: 'token', unsub: 'unsubscribe' };
   const cmd = alias[cmd0] || cmd0;
   if (flags.version) { process.stdout.write(json ? JSON.stringify({ version: VERSION }) + '\n' : VERSION + '\n'); return 0; }
+  // A flag with no command is reported like any other unknown flag (#39), not with the usage text.
+  const strays = Object.keys(flags).filter((k) => !GLOBAL_FLAGS.includes(k));
+  if ((!cmd || cmd === 'help') && !flags.help && strays.length) {
+    return fail(new CliError(EXIT.usage, 'usage', `Unknown flag --${strays[0]}. With no command, indianopinion takes --help and --version (and --json, --text, --token, --api). Run indianopinion --help for the commands.`, { flag: strays[0], allowed: ['--help', '--version'] }), json);
+  }
   if (!cmd || cmd === 'help' || (flags.help && !cmd)) {
     if (json && flags.help) process.stdout.write(JSON.stringify({ name: 'indianopinion', version: VERSION, docs: DOCS, commands: COMMANDS, exit_codes: EXIT, env: ['IO_TOKEN', 'IO_API', 'IO_MCP_URL', 'IO_EMAIL'], token_file: tokenFile() }, null, 2) + '\n');
     else process.stdout.write(helpText());
@@ -808,14 +813,19 @@ export async function main(argv) {
     if (cmd === 'doctor' && !data.ok) return EXIT.unexpected;
     return 0;
   } catch (e) {
-    if (!(e instanceof CliError)) e = new CliError(EXIT.unexpected, 'unexpected', e && e.message ? e.message : String(e));
-    if (json) process.stderr.write(JSON.stringify({ ok: false, error: e.error, message: e.message, ...e.extra }) + '\n');
-    else {
-      process.stderr.write(`indianopinion: ${e.message}${e.extra.retry_after !== undefined ? ` (retry after ${e.extra.retry_after} s)` : ''}\n`);
-      if (e.extra.options) for (const o of e.extra.options) process.stderr.write(`  --key ${o.key}  ${o.name}${o.context ? ` (${o.context})` : ''}\n`);
-    }
-    return e.exit;
+    return fail(e, json);
   }
+}
+
+/** Writes an error to stderr (a JSON object in JSON mode) and returns its exit code. */
+function fail(e, json) {
+  if (!(e instanceof CliError)) e = new CliError(EXIT.unexpected, 'unexpected', e && e.message ? e.message : String(e));
+  if (json) process.stderr.write(JSON.stringify({ ok: false, error: e.error, message: e.message, ...e.extra }) + '\n');
+  else {
+    process.stderr.write(`indianopinion: ${e.message}${e.extra.retry_after !== undefined ? ` (retry after ${e.extra.retry_after} s)` : ''}\n`);
+    if (e.extra.options) for (const o of e.extra.options) process.stderr.write(`  --key ${o.key}  ${o.name}${o.context ? ` (${o.context})` : ''}\n`);
+  }
+  return e.exit;
 }
 
 const isMain = (() => { try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url).pathname); } catch { return false; } })();
